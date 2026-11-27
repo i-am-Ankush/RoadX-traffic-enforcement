@@ -297,31 +297,15 @@ for video_name in videos:
                     # Plate model lost the plate (bike too far) — clear overlay
                     cached_plates = []
 
-        # Motorcycle presence gate — runs every frame regardless of violations
-        if motorcycle_boxes:
-            no_motorcycle_frames = 0
-        else:
+        if not violations:
             cached_plates = []
-            no_motorcycle_frames += 1
-            if no_motorcycle_frames >= 48:
-                violations_found     = []
-                plate_history        = []
-                last_good_plate      = ""
-                wrong_way_ever_seen  = False
-                no_motorcycle_frames = 0
-
-        if not violations and not violations_found:
             plate_history = []
+        elif not motorcycle_boxes:
+            cached_plates = []
 
-        # Draw — use violations_found (accumulated) for overlay so confirmed
-        # violations stay on screen even on frames where detection drops out.
-        # Filter display: suppress WRONG WAY unless it's the only violation
-        # (Mode B area-growth false positives on approaching bikes)
+        # Draw — display only active violations on the current frame so the UI
+        # is clean and dynamically clears when the offending vehicle exits.
         output_frame = traffic_results.plot()
-
-        display_violations = list(violations_found)
-        if len(display_violations) > 1 and "WRONG WAY" in display_violations:
-            display_violations.remove("WRONG WAY")
 
         for box in traffic_results.boxes:
             if traffic_model.names[int(box.cls)] != "motorcycle" or box.id is None: continue
@@ -337,7 +321,7 @@ for video_name in videos:
                 cv2.rectangle(output_frame,(x1,y1),(x2,y2),(255,0,0),2)
 
         y = 50
-        for v in display_violations:
+        for v in violations:
             cv2.putText(output_frame,v,(20,y),cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,255),3); y+=40
 
         if motorcycle_boxes:
