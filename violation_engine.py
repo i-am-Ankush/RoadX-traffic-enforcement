@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 
 class ViolationEngine:
     WRONG_WAY_FRAMES    = 5
-    WRONG_WAY_THRESHOLD = 5
+    WRONG_WAY_THRESHOLD = 8
     EDGE_ZONE           = 0.15
 
     def __init__(self):
@@ -32,6 +32,8 @@ class ViolationEngine:
             violations.append("TRIPLE RIDING")
         if self.check_wrong_way():
             violations.append("WRONG WAY")
+        if "WRONG WAY" in violations and len(violations) > 1:
+            violations.remove("WRONG WAY")
         return violations
 
     def check_no_helmet(self, traffic_objects, helmet_objects):

@@ -25,7 +25,7 @@ os.makedirs(output_folder, exist_ok=True)
 
 # ── WRONG WAY CONFIG ──────────────────────────────────────
 WRONG_WAY_FRAMES    = 5
-WRONG_WAY_THRESHOLD = -5
+WRONG_WAY_THRESHOLD = -6.5
 WRONG_WAY_ZONE      = 0.7
 
 _PLATE_RE = re.compile(r'[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}')
@@ -170,6 +170,7 @@ for video_name in videos:
     plate_history        = []
     last_good_plate      = ""
     track_cy_history     = defaultdict(list)
+    track_consecutive    = defaultdict(int)
     wrong_way_ids        = set()
     wrong_way_ever_seen  = False
     violations_found     = []
@@ -214,10 +215,12 @@ for video_name in videos:
             cy              = (y1+y2)//2
             # Exclude bikes in outer 15% of frame (entry/exit zones)
             if cx < width * 0.15 or cx > width * 0.85:
+                track_consecutive[track_id] = 0
                 wrong_way_ids.discard(track_id); continue
             # Exclude very small detections (far-away bikes, partial views)
             area = (x2-x1) * (y2-y1)
             if area < (width * height * 0.01):
+                track_consecutive[track_id] = 0
                 wrong_way_ids.discard(track_id); continue
             track_cy_history[track_id].append(cy)
             if len(track_cy_history[track_id]) > WRONG_WAY_FRAMES+2:
@@ -225,8 +228,14 @@ for video_name in videos:
             if len(track_cy_history[track_id]) >= WRONG_WAY_FRAMES:
                 hist = track_cy_history[track_id]
                 dy   = (hist[-1]-hist[-WRONG_WAY_FRAMES])/WRONG_WAY_FRAMES
-                if dy < WRONG_WAY_THRESHOLD: wrong_way_ids.add(track_id)
-                else: wrong_way_ids.discard(track_id)
+                if dy < WRONG_WAY_THRESHOLD:
+                    track_consecutive[track_id] += 1
+                else:
+                    track_consecutive[track_id] = max(0, track_consecutive[track_id] - 1)
+                if track_consecutive[track_id] >= 3:
+                    wrong_way_ids.add(track_id)
+                else:
+                    wrong_way_ids.discard(track_id)
 
         # Triple riding — exact logic from violation_engine.py
         # 10% horizontal, 80% upward (covers riders' heads/torsos above bike box),
@@ -256,6 +265,10 @@ for video_name in videos:
         if no_helmet:     violations.append("NO HELMET")
         if triple_riding: violations.append("TRIPLE RIDING")
         if wrong_way_ids: violations.append("WRONG WAY")
+
+        # Suppress transient wrong-way false positives if vehicle has forward violations (triple riding or no helmet)
+        if "WRONG WAY" in violations and len(violations) > 1:
+            violations.remove("WRONG WAY")
 
         for v in violations:
             if v not in violations_found:
@@ -309,7 +322,7 @@ for video_name in videos:
 
         for box in traffic_results.boxes:
             if traffic_model.names[int(box.cls)] != "motorcycle" or box.id is None: continue
-            if int(box.id) in wrong_way_ids:
+            if int(box.id) in wrong_way_ids and "WRONG WAY" in violations:
                 x1,y1,x2,y2 = map(int, box.xyxy[0]); cx=(x1+x2)//2
                 cv2.arrowedLine(output_frame,(cx,y1+10),(cx,y1+50),(0,0,255),3,tipLength=0.4)
                 cv2.putText(output_frame,"WRONG WAY",(x1,y1-10),
