@@ -20,10 +20,13 @@ pinned: false
 ## Key Features
 
 - Live RTSP stream and video file processing, multi-camera support
-- No helmet detection — Sec 129 MV Act, Rs. 1,000 (20-frame vote window)
-- Triple riding detection — Sec 128 MV Act, Rs. 1,000 (overlap-based, >50% IoU on motorcycle ROI)
+- No helmet detection — Sec 129 MV Act, Rs. 1,000 (calibrated multi-domain YOLOv8s, optimal threshold tau*=0.295)
+- Triple riding detection — Sec 128 MV Act, Rs. 1,000 (asymmetric ROI: +80% up, +10% sides, >30% containment ratio)
 - Wrong-way driving detection — Sec 184 MV Act, Rs. 5,000 (dual-mode ByteTrack trajectory analysis)
 - Indian license plate recognition — 97.6% precision, 95.9% mAP@0.5 (avg across 3 datasets, 438 images)
+- Two-line Indian plate OCR — 2D spatial Y-axis sorting preventing character scrambling on split plates
+- Smart 5-frame sampling — real-time ~235ms/frame (4-6 FPS) CPU inference without stream stalling
+- Automated test suite — 30 comprehensive pytest unit tests (100% pass rate)
 - Repeat-offender fine multiplier (1× / 2× / 3×)
 - PDF challan generation with QR payment link (ReportLab)
 - Email notifications with retry logic (3 attempts, 2s delay)
