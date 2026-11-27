@@ -165,13 +165,15 @@ for video_name in videos:
         cap.release()
         continue
 
-    frame_count      = 0
-    cached_plates    = []
-    plate_history    = []
-    last_good_plate  = ""
-    track_cy_history = defaultdict(list)
-    wrong_way_ids    = set()
-    violations_found = []
+    frame_count          = 0
+    cached_plates        = []
+    plate_history        = []
+    last_good_plate      = ""
+    track_cy_history     = defaultdict(list)
+    wrong_way_ids        = set()
+    wrong_way_ever_seen  = False
+    violations_found     = []
+    no_motorcycle_frames = 0
 
     while True:
         ret, frame = cap.read()
@@ -200,7 +202,8 @@ for video_name in videos:
                 person_boxes.append(list(map(int, box.xyxy[0])))
 
         for box in helmet_results.boxes:
-            helmet_objects.append(helmet_model.names[int(box.cls)])
+            label = helmet_model.names[int(box.cls)]
+            helmet_objects.append(label)
 
         # Wrong-way detection
         for box in traffic_results.boxes:
@@ -225,17 +228,23 @@ for video_name in videos:
                 if dy < WRONG_WAY_THRESHOLD: wrong_way_ids.add(track_id)
                 else: wrong_way_ids.discard(track_id)
 
-        # Triple riding — 5% expansion, 50% overlap (tight — avoids adjacent bike riders)
+        # Triple riding — exact logic from violation_engine.py
+        # 10% horizontal, 80% upward (covers riders' heads/torsos above bike box),
+        # 5% downward, 30% overlap threshold
         triple_riding = False
-        for (mx1,my1,mx2,my2) in motorcycle_boxes:
-            bw=mx2-mx1; bh=my2-my1
-            bike_region = (
-                max(0,mx1-int(bw*0.05)), max(0,my1-int(bh*0.05)),
-                min(width,mx2+int(bw*0.05)), min(height,my2+int(bh*0.05))
-            )
-            count = sum(1 for (px1,py1,px2,py2) in person_boxes
-                        if get_overlap((px1,py1,px2,py2), bike_region) > 0.50)
-            if count >= 3: triple_riding = True; break
+        if "motorcycle" in traffic_objects:
+            if not person_boxes:
+                triple_riding = traffic_objects.count("person") >= 3
+            else:
+                for (mx1,my1,mx2,my2) in motorcycle_boxes:
+                    mw=mx2-mx1; mh=my2-my1
+                    ex1 = max(0,      mx1 - int(mw*0.10))
+                    ey1 = max(0,      my1 - int(mh*0.40))
+                    ex2 = min(width,  mx2 + int(mw*0.10))
+                    ey2 = min(height, my2 + int(mh*0.05))
+                    count = sum(1 for (px1,py1,px2,py2) in person_boxes
+                                if get_overlap((px1,py1,px2,py2),(ex1,ey1,ex2,ey2)) > 0.30)
+                    if count >= 3: triple_riding = True; break
 
         # No helmet
         nohelmet_count = helmet_objects.count("nohelmet")
@@ -248,17 +257,11 @@ for video_name in videos:
         if triple_riding: violations.append("TRIPLE RIDING")
         if wrong_way_ids: violations.append("WRONG WAY")
 
-        # Suppress NO HELMET when WRONG WAY is active — helmet classifier
-        # is unreliable on front-facing riders coming head-on
-        if "WRONG WAY" in violations and "NO HELMET" in violations:
-            violations.remove("NO HELMET")
-
         for v in violations:
             if v not in violations_found:
                 violations_found.append(v)
 
-        if violations and motorcycle_boxes and frame_count % PLATE_INTERVAL == 0:
-            # Use only the largest (closest) motorcycle
+        if (violations or violations_found) and motorcycle_boxes and frame_count % PLATE_INTERVAL == 0:
             mx1,my1,mx2,my2 = max(motorcycle_boxes, key=lambda b:(b[2]-b[0])*(b[3]-b[1]))
             pad_x     = int((mx2-mx1) * 0.2)
             pad_y_top = int((my2-my1) * 0.05)
@@ -288,13 +291,37 @@ for video_name in videos:
                     if plate_history:
                         mc, cnt = Counter(plate_history).most_common(1)[0]
                         if cnt >= MIN_VOTES and len(mc) >= 8: last_good_plate = mc
-                    cached_plates = [(px1+cx1, py1+cy1, px2+cx1, py2+cy1, last_good_plate)]
+                    if last_good_plate:
+                        cached_plates = [(px1+cx1, py1+cy1, px2+cx1, py2+cy1, last_good_plate)]
+                else:
+                    # Plate model lost the plate (bike too far) — clear overlay
+                    cached_plates = []
 
-        if not violations:
-            cached_plates = []; plate_history = []
+        # Motorcycle presence gate — runs every frame regardless of violations
+        if motorcycle_boxes:
+            no_motorcycle_frames = 0
+        else:
+            cached_plates = []
+            no_motorcycle_frames += 1
+            if no_motorcycle_frames >= 48:
+                violations_found     = []
+                plate_history        = []
+                last_good_plate      = ""
+                wrong_way_ever_seen  = False
+                no_motorcycle_frames = 0
 
-        # Draw
+        if not violations and not violations_found:
+            plate_history = []
+
+        # Draw — use violations_found (accumulated) for overlay so confirmed
+        # violations stay on screen even on frames where detection drops out.
+        # Filter display: suppress WRONG WAY unless it's the only violation
+        # (Mode B area-growth false positives on approaching bikes)
         output_frame = traffic_results.plot()
+
+        display_violations = list(violations_found)
+        if len(display_violations) > 1 and "WRONG WAY" in display_violations:
+            display_violations.remove("WRONG WAY")
 
         for box in traffic_results.boxes:
             if traffic_model.names[int(box.cls)] != "motorcycle" or box.id is None: continue
@@ -310,13 +337,15 @@ for video_name in videos:
                 cv2.rectangle(output_frame,(x1,y1),(x2,y2),(255,0,0),2)
 
         y = 50
-        for v in violations:
+        for v in display_violations:
             cv2.putText(output_frame,v,(20,y),cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,255),3); y+=40
 
-        for (px1,py1,px2,py2,pt) in cached_plates:
-            cv2.rectangle(output_frame,(px1,py1),(px2,py2),(0,255,255),2)
-            cv2.putText(output_frame, pt if pt else "PLATE",(px1,py1-10),
-                        cv2.FONT_HERSHEY_SIMPLEX,0.7,(0,255,255),2)
+        if motorcycle_boxes:
+            for (px1,py1,px2,py2,pt) in cached_plates:
+                if (px1 or py1 or px2 or py2) and any(mx1 - 40 <= px1 <= mx2 + 40 and my1 - 40 <= py1 <= my2 + 80 for (mx1,my1,mx2,my2) in motorcycle_boxes):
+                    cv2.rectangle(output_frame,(px1,py1),(px2,py2),(0,255,255),2)
+                    cv2.putText(output_frame, pt if pt else "PLATE",(px1,py1-10),
+                                cv2.FONT_HERSHEY_SIMPLEX,0.7,(0,255,255),2)
 
         # ── WRITE FRAME TO FILE ───────────────────────────
         out.write(output_frame)

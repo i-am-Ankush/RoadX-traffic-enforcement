@@ -89,7 +89,11 @@ class ViolationEngine:
             track_id = box["id"]
             cx       = box["cx"]
             cy       = box["cy"]
-            area     = (box["x2"] - box["x1"]) * (box["y2"] - box["y1"])
+            x1       = box.get("x1", cx - 20)
+            x2       = box.get("x2", cx + 20)
+            y1       = box.get("y1", cy - 20)
+            y2       = box.get("y2", cy + 20)
+            area     = max(1, (x2 - x1) * (y2 - y1))
 
             if cx < frame_width * self.EDGE_ZONE or cx > frame_width * (1 - self.EDGE_ZONE):
                 self.wrong_way_ids.discard(track_id)
@@ -105,8 +109,8 @@ class ViolationEngine:
 
             dy = (cy_hist[-1] - cy_hist[-self.WRONG_WAY_FRAMES]) / self.WRONG_WAY_FRAMES
 
-            # Mode A: cy decreasing (dashcam wrong-way)
-            mode_a = dy < -self.WRONG_WAY_THRESHOLD
+            # Mode A: fast vertical movement (|dy| > threshold)
+            mode_a = abs(dy) > self.WRONG_WAY_THRESHOLD
 
             # Mode B: area growing fast (head-on approach, static camera)
             initial_area = area_hist[-self.WRONG_WAY_FRAMES]

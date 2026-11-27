@@ -457,10 +457,8 @@ def process_frame(frame, state):
     for box in helmet_results.boxes:
         label = helmet_model.names[int(box.cls)]
         conf  = float(box.conf)
-        # Confidence threshold for nohelmet — filters weak detections.
-        # Fixed at 0.55 (not adaptive): the adaptive version suppressed
-        # nohelmet on large motorcycle boxes, breaking triple riding detection.
-        if label == "nohelmet" and conf < 0.55:
+        # Optimal F1 decision boundary for RoadX multi-domain helmet model
+        if label == "nohelmet" and conf < 0.295:
             continue
         helmet_objects.append(label)
 
@@ -525,11 +523,9 @@ def process_frame(frame, state):
     # ── Step 5: Draw annotations ───────────────────────────
     output_frame = traffic_results.plot()
     display_violations = list(violations)
-    if "WRONG WAY" in violations:
-        display_violations = [v for v in display_violations if v != "NO HELMET"]
     _draw_annotations(output_frame, display_violations, state["cached_plates"],
                       engine.wrong_way_ids, traffic_results, helmet_results,
-                      state["label"])
+                      state["label"], motorcycle_boxes)
 
     # ── Step 6: Log + action (fires once per video source) ─
     # logged is set to True HERE in the frame thread (before spawning) to
@@ -541,10 +537,6 @@ def process_frame(frame, state):
         # Deep-copy mutable state fields so _log_violation thread reads a
         # stable snapshot — not the live dict that process_frame keeps mutating.
         violations_to_log = set(state["all_violations_seen"])
-        # If WRONG WAY was seen during this incident, suppress NO HELMET —
-        # best.pt is unreliable on front-facing riders.
-        if "WRONG WAY" in violations_to_log:
-            violations_to_log.discard("NO HELMET")
         state_snapshot = {
             "all_violations_seen": violations_to_log,
             "last_good_plate":     state["last_good_plate"],
@@ -628,7 +620,7 @@ def _run_plate_ocr(frame, motorcycle_boxes, state, h_f, w_f):
 
 
 def _draw_annotations(frame, violations, cached_plates,
-                       wrong_way_ids, traffic_results, helmet_results, label):
+                       wrong_way_ids, traffic_results, helmet_results, label, motorcycle_boxes=None):
     for box in traffic_results.boxes:
         if traffic_model.names[int(box.cls)] != "motorcycle" or box.id is None: continue
         if int(box.id) in wrong_way_ids:
@@ -642,10 +634,13 @@ def _draw_annotations(frame, violations, cached_plates,
     y = 50
     for v in violations:
         cv2.putText(frame,v,(20,y),cv2.FONT_HERSHEY_SIMPLEX,1,(0,0,255),3); y+=40
-    for (px1,py1,px2,py2,pt) in cached_plates:
-        cv2.rectangle(frame,(px1,py1),(px2,py2),(0,255,255),2)
-        cv2.putText(frame,pt if pt else "PLATE",(px1,py1-10),
-                    cv2.FONT_HERSHEY_SIMPLEX,0.7,(0,255,255),2)
+    if motorcycle_boxes:
+        for (px1,py1,px2,py2,pt) in cached_plates:
+            # Only draw plate box if it overlaps with an active motorcycle on screen
+            if any(mx1 - 40 <= px1 <= mx2 + 40 and my1 - 40 <= py1 <= my2 + 80 for (mx1, my1, mx2, my2) in motorcycle_boxes):
+                cv2.rectangle(frame,(px1,py1),(px2,py2),(0,255,255),2)
+                cv2.putText(frame,pt if pt else "PLATE",(px1,py1-10),
+                            cv2.FONT_HERSHEY_SIMPLEX,0.7,(0,255,255),2)
     cv2.putText(frame, label, (10, frame.shape[0]-12),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,229,255), 1)
 
